@@ -1,29 +1,43 @@
 import type { Metadata, Viewport } from "next";
-import { Instrument_Serif, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
 
-const sans = Plus_Jakarta_Sans({
-  subsets: ["latin"],
+// Fonts are self-hosted so the production build never depends on
+// fonts.googleapis.com being reachable from the build environment.
+const sans = localFont({
+  src: "./fonts/PlusJakartaSans-400-700-normal.woff2",
   display: "swap",
   variable: "--font-sans",
-  weight: ["400", "500", "600", "700"],
+  weight: "400 700",
+  fallback: ["ui-sans-serif", "system-ui", "sans-serif"],
 });
 
-const display = Instrument_Serif({
-  subsets: ["latin"],
+const display = localFont({
+  src: [
+    {
+      path: "./fonts/InstrumentSerif-400-normal.woff2",
+      weight: "400",
+      style: "normal",
+    },
+    {
+      path: "./fonts/InstrumentSerif-400-italic.woff2",
+      weight: "400",
+      style: "italic",
+    },
+  ],
   display: "swap",
   variable: "--font-display",
-  weight: "400",
-  style: ["normal", "italic"],
+  fallback: ["ui-serif", "Georgia", "serif"],
 });
 
-const mono = JetBrains_Mono({
-  subsets: ["latin"],
+const mono = localFont({
+  src: "./fonts/JetBrainsMono-400-700-normal.woff2",
   display: "swap",
   variable: "--font-mono",
-  weight: ["400", "500"],
+  weight: "400 700",
+  fallback: ["ui-monospace", "SFMono-Regular", "monospace"],
 });
 
 export const metadata: Metadata = {

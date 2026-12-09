@@ -219,6 +219,15 @@ All endpoints return JSON. Errors share one envelope:
 
 ```json
 {
+  "document": {
+    "fileName": "scholarship.pdf",
+    "fileSize": 26159,
+    "pageCount": 2,
+    "analyzedPages": 2,
+    "charCount": 2493,
+    "truncated": false,
+    "pages": [{ "page": 1, "text": "…" }]
+  },
   "analysis": {
     "scholarshipName": "Global Futures Scholarship 2026",
     "provider": "Nusantara Education Foundation",
@@ -233,18 +242,13 @@ All endpoints return JSON. Errors share one envelope:
     "confidence": "high"
   },
   "meta": {
-    "fileName": "scholarship.pdf",
-    "pageCount": 2,
-    "charCount": 26140,
-    "truncated": false,
     "model": "gemini-3.5-flash",
-    "durationMs": 12340
-  },
-  "pages": [{ "page": 1, "text": "…" }]
+    "durationMs": 9932
+  }
 }
 ```
 
-`pages` is returned so the client can ground chat questions without re-uploading the PDF. It is never persisted server-side.
+`document.pages` is returned so the client can ground chat questions without re-uploading the PDF. It is never persisted server-side.
 
 **Errors**
 
