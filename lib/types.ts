@@ -81,6 +81,16 @@ export const chatResponseSchema = z.object({
     .max(12),
   grounded: z.boolean(),
   usedPages: z.array(z.number().int()).max(20),
+  /** True when the answer is "not in the document" but only part of it was read. */
+  retrievalLimited: z.boolean().optional(),
+  coverage: z
+    .object({
+      totalPages: z.number().int(),
+      searchedPages: z.array(z.number().int()),
+      complete: z.boolean(),
+      mode: z.enum(["hybrid", "sweep"]),
+    })
+    .optional(),
   model: z.string(),
 });
 

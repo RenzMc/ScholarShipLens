@@ -64,7 +64,7 @@ The analyzer extracts nine fields, each with evidence:
 Every section carries page chips and supporting excerpts. Clicking a page chip opens a dialog with the original wording, with the quoted passage highlighted, so the student can verify the claim against the source.
 
 ### Grounded chat
-Ask anything about the document. Answers are retrieved from the most relevant pages, cite sources inline as `[p. 3]`, and expose the underlying quote for each citation. When the document is silent, the assistant says so and marks the answer as not fully grounded rather than inventing a plausible-sounding rule.
+Ask anything about the document. Answers are retrieved from the most relevant pages, cite sources inline as `[p. 3]`, and expose the underlying quote for each citation. Retrieval reads every page, not just the first few: high-scoring chunks are combined with a condensed excerpt of each remaining page, so a requirements table buried on page 35 of a 40-page guideline is still in front of the model. When the document is silent the assistant says so, and it distinguishes "the document does not specify this" from "this was not found in the pages we could search" rather than inventing a plausible-sounding rule.
 
 ### Session continuity
 The extracted page text and the conversation are kept in `sessionStorage` for the current tab. Refreshing the page restores the workspace; closing the tab discards it.
@@ -83,15 +83,18 @@ PDF ──► POST /api/analyze ──► validate type + magic bytes
                               normalize + clamp citations ◄───── structured JSON
       ◄── analysis + pages ──
                                    │
-question ──► POST /api/chat ──► TF-IDF retrieval over pages
+question ──► POST /api/chat ──► hybrid retrieval (BM25 + trigram + intent)
+                                coverage skeleton: every page represented
                                 build evidence prompt ──────────► generateContent
       ◄── answer + citations ◄── clamp page refs to real pages
+                                if ungrounded: full-document sweep, retry
 ```
 
 1. **Extraction.** `unpdf` (a serverless-safe pdf.js build) reads the PDF in memory and returns text per page. Page boundaries are preserved because they are the citation unit.
 2. **Analysis.** Pages are serialized with `--- PAGE n ---` markers and sent to Gemini Flash with a strict JSON response schema. The system instruction forbids inference: unknown fields must be the literal string `Not specified in the document`.
 3. **Normalization.** The response is validated with Zod, page numbers are clamped to the real page count, and malformed citations are dropped.
-4. **Chat.** The question is expanded with synonyms, scored against page chunks with TF-IDF plus a phrase-match boost, and the top chunks (within a character budget) are sent as evidence. The model must cite `[p. n]` for each claim.
+4. **Chat.** The document is normalized (pdf.js table indentation and repeated `Halaman N` footers are stripped) and split into sentence-aware chunks of ~1,100 characters with a 220-character overlap, so a requirement that straddles a page break is never cut in half. Chunks are scored with BM25 plus character-trigram cosine similarity, then boosted when the question's intent (requirements, documents, deadline, benefits, steps, academic) matches a section heading. The model must cite `[p. n]` for each claim.
+5. **Coverage, not top-k.** Pure top-k retrieval silently drops the page that holds the answer when many pages share vocabulary with the question. Instead, after the top-scoring chunks are selected, every page that is still unrepresented contributes a condensed excerpt (sentence ranking that preserves numbers, thresholds and modal verbs such as *wajib*/*minimal*). The prompt therefore always carries a page map of the whole document, and the model is told which pages were read. If the first pass still returns `grounded: false`, a second pass re-reads the entire document in condensed form before the assistant is allowed to say the information is absent.
 
 ---
 
@@ -146,7 +149,7 @@ scholarship-lens/
 │   ├── pdf.ts          # Extraction + error classification
 │   ├── gemini.ts       # SDK client, model fallback, JSON parsing
 │   ├── prompts.ts      # System instructions + response schemas
-│   ├── retrieval.ts    # TF-IDF chunk selection for chat
+│   ├── retrieval.ts    # chunking, BM25/trigram scoring, coverage selection
 │   ├── normalize.ts    # Response sanitization, citation clamping
 │   ├── errors.ts       # ApiError, upstream error mapping
 │   ├── rate-limit.ts   # In-memory per-instance limiter
@@ -185,6 +188,9 @@ Open <http://localhost:3000>.
 | `npm run start` | Serve the production build |
 | `npm run lint` | ESLint (`next/core-web-vitals`) |
 | `npm run typecheck` | `tsc --noEmit` |
+| `npx tsx scripts/probe.ts` | Retrieval regression probe: builds a 30-page and a 40-page synthetic guideline with the requirements on the last pages, asks 8 Indonesian questions, asserts the answer page is retrieved (16/16 expected) |
+| `npx tsx scripts/facts.ts` | Asserts the literal facts (`3,50`, `transkrip`, `identitas`, `500`) survive chunking and condensation |
+| `node scripts/e2e.mjs <pdf>` | End-to-end check against a running server: analyze a real PDF, then ask 8 questions and print `grounded`/`coverage` per answer |
 
 ---
 
@@ -282,11 +288,18 @@ All endpoints return JSON. Errors share one envelope:
   "citations": [{ "page": 4, "quote": "…" }],
   "grounded": true,
   "usedPages": [4],
+  "retrievalLimited": false,
+  "coverage": {
+    "totalPages": 12,
+    "searchedPages": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "complete": true,
+    "mode": "hybrid"
+  },
   "model": "gemini-3.5-flash"
 }
 ```
 
-`grounded: false` signals that the document did not contain enough information to answer fully — the UI surfaces this as a warning rather than presenting the answer as fact.
+`coverage.complete` reports whether every page of the PDF made it into the evidence set, and `mode` is `hybrid` for the scored pass or `sweep` when the exhaustive second pass was needed. `grounded: false` with `coverage.complete: true` means the document was read in full and genuinely does not answer the question; `retrievalLimited: true` means only part of the document could be searched, so the UI says "not found in the pages reviewed" instead of "the document does not specify this". That distinction is what stops the assistant from confidently declaring a requirement missing when it simply never saw the page.
 
 ### `GET /api/health`
 
@@ -376,8 +389,8 @@ The visual language is premium educational SaaS, not a generic AI dashboard.
 
 - **Scanned PDFs are not supported.** There is no OCR. A PDF with no text layer returns `PDF_EMPTY` with an explanatory message rather than a hallucinated analysis.
 - **Rate limiting is per-instance and in-memory.** On Vercel, concurrent serverless instances each keep their own counters, so the effective limit is higher than the stated number. A production-hardened deployment would move this to Upstash Redis or Vercel KV.
-- **Retrieval is lexical, not semantic.** Chat grounding uses TF-IDF with synonym expansion rather than embeddings. It works well for factual scholarship documents but can miss paraphrased questions that share no vocabulary with the source.
-- **Long documents are truncated.** Beyond 180,000 characters the tail of the document is dropped and the UI reports `truncated: true`. Deadlines and checklists near the end of a very long PDF may be missed.
+- **Retrieval is lexical, not embedding-based.** Chat grounding combines BM25, character-trigram similarity, section-heading intent matching and bilingual synonym expansion rather than a vector index. It is deterministic, needs no extra service, and is covered by the retrieval probe in `scripts/`, but a question that shares no vocabulary at all with the document still relies on the exhaustive sweep pass rather than true semantic recall.
+- **Long documents are truncated.** Beyond 180,000 characters the tail of the document is dropped and the UI reports `truncated: true`. Up to 80 pages are indexed for chat; past that, the coverage skeleton condenses more aggressively so that every page still gets a slice of the budget.
 - **Gemini availability is outside our control.** Quota exhaustion or model retirement surfaces as a clear `UPSTREAM_ERROR` with a retry hint, and the fallback chain covers most transient cases, but the app cannot analyze documents while the upstream API is down.
 - **No accounts, no saved history.** Sessions are tab-scoped by design. Persisting analyses across devices would require a database and an authentication layer, both deliberately out of scope.
 

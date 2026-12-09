@@ -11,6 +11,18 @@ export interface ChatMessage {
   content: string;
   citations?: ChatCitation[];
   grounded?: boolean;
+  /**
+   * True when the assistant said "not in the document" but only part of the
+   * PDF could be read. Lets the UI separate "we did not find it" from
+   * "the document genuinely does not say it".
+   */
+  retrievalLimited?: boolean;
+  coverage?: {
+    totalPages: number;
+    searchedPages: number[];
+    complete: boolean;
+    mode: "hybrid" | "sweep";
+  };
   failed?: boolean;
 }
 

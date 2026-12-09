@@ -3,17 +3,71 @@ import { ApiError, errorResponse } from "@/lib/errors";
 import { generateJson } from "@/lib/gemini";
 import { clampCitations, clampPages } from "@/lib/normalize";
 import {
+  CHAT_SWEEP_INSTRUCTION,
   CHAT_SYSTEM_INSTRUCTION,
   buildChatPrompt,
   chatResponseSchema,
 } from "@/lib/prompts";
-import { chunkPages, selectRelevantChunks } from "@/lib/retrieval";
+import {
+  buildOutline,
+  chunkPages,
+  selectRelevantChunks,
+  sweepDocument,
+  type RetrievalResult,
+} from "@/lib/retrieval";
 import { clientKey, rateLimit } from "@/lib/rate-limit";
 import { chatRequestSchema, type ChatResponse } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 45;
+
+interface ModelAnswer {
+  answer: string;
+  citations: unknown;
+  grounded: boolean;
+  usedPages: unknown;
+  model: string;
+}
+
+async function askModel(
+  instruction: string,
+  retrieval: RetrievalResult,
+  params: {
+    question: string;
+    history?: { role: "user" | "assistant"; content: string }[];
+    analysisSummary?: string;
+    outline: { page: number; heading: string }[];
+  },
+): Promise<ModelAnswer> {
+  const { data, model } = await generateJson<Record<string, unknown>>({
+    systemInstruction: instruction,
+    prompt: buildChatPrompt({
+      question: params.question,
+      excerpts: retrieval.chunks.map((chunk) => ({ page: chunk.page, text: chunk.text })),
+      history: params.history,
+      analysisSummary: params.analysisSummary,
+      outline: params.outline,
+      coverage: retrieval.coverage,
+    }),
+    schema: chatResponseSchema,
+    temperature: 0.2,
+    maxOutputTokens: 2048,
+  });
+
+  const answer =
+    typeof data.answer === "string" && data.answer.trim().length > 0
+      ? data.answer.trim().slice(0, 6_000)
+      : "";
+
+  return {
+    answer,
+    citations: data.citations,
+    grounded: data.grounded === true,
+    usedPages: data.usedPages,
+    model,
+  };
+}
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
@@ -56,33 +110,58 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    const excerpts = selectRelevantChunks(chunks, question);
-    const allowedPages = new Set(excerpts.map((excerpt) => excerpt.page));
+    const outline = buildOutline(pages);
 
-    const { data, model } = await generateJson<Record<string, unknown>>({
-      systemInstruction: CHAT_SYSTEM_INSTRUCTION,
-      prompt: buildChatPrompt({
-        question,
-        excerpts,
-        history,
-        analysisSummary,
-      }),
-      schema: chatResponseSchema,
-      temperature: 0.2,
-      maxOutputTokens: 2048,
+    // Pass 1 — scored hybrid retrieval across the whole document.
+    let retrieval = selectRelevantChunks(chunks, question);
+    let result = await askModel(CHAT_SYSTEM_INSTRUCTION, retrieval, {
+      question,
+      history,
+      analysisSummary,
+      outline,
     });
 
+    // Pass 2 — the scored pass found nothing. Before telling the student the
+    // document is silent, re-read the entire document. This is the difference
+    // between "not available" and "not retrieved".
+    let usedSweep = false;
+    if (!result.grounded && !retrieval.coverage.complete) {
+      const sweep = sweepDocument(pages);
+      if (sweep.chunks.length > retrieval.chunks.length) {
+        const swept = await askModel(CHAT_SWEEP_INSTRUCTION, sweep, {
+          question,
+          history,
+          analysisSummary,
+          outline,
+        });
+        if (swept.grounded || swept.answer.length > 0) {
+          retrieval = sweep;
+          result = swept;
+          usedSweep = true;
+        }
+      }
+    }
+
+    const allowedPages = new Set(retrieval.chunks.map((chunk) => chunk.page));
+
     const answer =
-      typeof data.answer === "string" && data.answer.trim().length > 0
-        ? data.answer.trim().slice(0, 6_000)
+      result.answer.length > 0
+        ? result.answer
         : "The document does not appear to answer that question. Try rephrasing it, or check the relevant section of the PDF directly.";
 
     const payload: ChatResponse = {
       answer,
-      citations: clampCitations(data.citations, allowedPages),
-      grounded: data.grounded === true,
-      usedPages: clampPages(data.usedPages, allowedPages),
-      model,
+      citations: clampCitations(result.citations, allowedPages),
+      grounded: result.grounded,
+      usedPages: clampPages(result.usedPages, allowedPages),
+      retrievalLimited: !result.grounded && !retrieval.coverage.complete,
+      coverage: {
+        totalPages: retrieval.coverage.totalPages,
+        searchedPages: retrieval.coverage.searchedPages,
+        complete: retrieval.coverage.complete,
+        mode: usedSweep ? "sweep" : retrieval.coverage.mode,
+      },
+      model: result.model,
     };
 
     return NextResponse.json(payload, {

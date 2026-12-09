@@ -10,6 +10,7 @@ import {
   Loader2,
   MessageSquareText,
   RotateCcw,
+  SearchX,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -324,10 +325,24 @@ function MessageBubble({ message, onRetry }: { message: ChatMessage; onRetry: ()
             </div>
           ) : null}
 
-          {message.grounded === false ? (
+          {message.grounded === false && message.retrievalLimited === true ? (
+            <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-muted px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground">
+              <SearchX aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+              <span>
+                Only {message.coverage?.searchedPages.length ?? "some"} of{" "}
+                {message.coverage?.totalPages ?? "the"} pages could be searched, so this answer may
+                be incomplete. Try asking about a specific section heading.
+              </span>
+            </p>
+          ) : null}
+
+          {message.grounded === false && message.retrievalLimited !== true ? (
             <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-accent-soft/70 px-2 py-1.5 text-2xs leading-relaxed text-accent">
               <AlertCircle aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
-              The document does not appear to answer this. Check the official source.
+              <span>
+                The whole document was read and it does not specify this. Check the official source
+                before assuming.
+              </span>
             </p>
           ) : null}
         </div>

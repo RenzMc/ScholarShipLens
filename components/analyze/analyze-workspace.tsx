@@ -139,6 +139,8 @@ export function AnalyzeWorkspace() {
           quote: citation.quote ?? null,
         })),
         grounded: response.grounded,
+        retrievalLimited: response.retrievalLimited,
+        coverage: response.coverage,
       };
 
       const withAnswer = [...nextMessages, assistantMessage];
